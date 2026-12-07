@@ -15,25 +15,18 @@ The main files and directories are as follows:
 *.bin  - Registered depth images with the same file stems.
 ```
 
-2. `output/` - Default directory for biomass prediction results.
+2. `stellera_pipeline/` - Source code for instance segmentation, RGB-D processing, three-dimensional trait extraction, and biomass prediction.
 
-```text
-predicted_AGB.csv  - Instance-level trait and AGB prediction results.
-*_biomass.jpg      - Visualized individual-plant predictions.
-```
-
-3. `stellera_pipeline/` - Source code for instance segmentation, RGB-D processing, three-dimensional trait extraction, and biomass prediction.
-
-4. `weights/` - Model weight directory.
+3. `weights/` - Model weight directory.
 
 ```text
 stellera_segnet_bcdca.pth       - StelleraSegNet instance-segmentation checkpoint.
 tabpfn_biomass_model.joblib     - TabPFN model for seven-trait AGB prediction.
 ```
 
-5. `predict_stellera_biomass.py` - End-to-end inference script.
+4. `predict_stellera_biomass.py` - End-to-end inference script.
 
-6. `requirements.txt` - Python dependency list.
+5. `requirements.txt` - Python dependency list.
 
 ## Default behavior
 
