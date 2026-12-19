@@ -1,23 +1,21 @@
-"""End-to-end StelleraSegNet RGB-D aboveground-biomass inference."""
+"""StelleraSegNet RGB-D phenotyping and four-trait CSMA dry-AGB inference."""
 
 from __future__ import annotations
 
 import argparse
-import io
 import shutil
 import sys
 import tempfile
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from stellera_pipeline import biomass, segmentation, traits
+from project_paths import resolve_project_path
 
 
 ROOT = Path(__file__).resolve().parent
-STAGES = ("segmentation", "traits", "biomass")
 
 
 def parse_args() -> argparse.Namespace:
@@ -27,7 +25,7 @@ def parse_args() -> argparse.Namespace:
         "--input-dir",
         dest="input_source",
         type=Path,
-        default=ROOT / "examples",
+        default=resolve_project_path("./examples"),
         help=(
             "RGB-D source: a paired RGB image or .bin file, a directory of "
             "same-stem RGB/.bin pairs, or an Intel RealSense .bag recording."
@@ -36,7 +34,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=ROOT / "output",
+        default=resolve_project_path("./output"),
         help="Directory for the final biomass CSV and labelled RGB images.",
     )
     parser.add_argument(
@@ -45,10 +43,28 @@ def parse_args() -> argparse.Namespace:
         help="Inference device, for example auto, cuda, cuda:0 or cpu.",
     )
     parser.add_argument(
+        "--segmentation-weight", type=Path,
+        default=ROOT / "weights" / "stellera_segnet_bcdca.pth",
+        help="StelleraSegNet BC-DCA checkpoint (.pth).",
+    )
+    parser.add_argument(
+        "--biomass-model", type=Path,
+        default=ROOT / "weights" / "csma_biomass_model.json",
+        help="Frozen four-trait CSMA parameters (.json).",
+    )
+    parser.add_argument(
+        "--camera", choices=("D455", "D435i"), default="D455",
+        help="Camera calibration preset for registered RGB/.bin input.",
+    )
+    parser.add_argument(
+        "--threshold", type=float, default=segmentation.SCORE_THRESHOLD,
+        help="Instance-segmentation confidence threshold.",
+    )
+    parser.add_argument(
         "--frame-interval",
         type=float,
         default=0.3,
-        help="Sampling interval in seconds for RealSense .bag input (default: 0.3).",
+        help="Legacy compatibility option; staged video analysis processes every frame.",
     )
     return parser.parse_args()
 
@@ -104,80 +120,6 @@ def _stage_single_pair(source: Path, destination: Path) -> Path:
     return destination
 
 
-def _extract_realsense_bag(
-    bag_path: Path,
-    destination: Path,
-    frame_interval: float,
-) -> Path:
-    if frame_interval <= 0:
-        raise ValueError("--frame-interval must be greater than zero.")
-    try:
-        import pyrealsense2 as rs
-    except ImportError as exc:
-        raise RuntimeError(
-            "RealSense .bag input requires pyrealsense2: pip install pyrealsense2"
-        ) from exc
-
-    destination.mkdir(parents=True, exist_ok=True)
-    pipeline = rs.pipeline()
-    config = rs.config()
-    rs.config.enable_device_from_file(config, str(bag_path), repeat_playback=False)
-    frame_count = 0
-    last_saved_ms: float | None = None
-    started = False
-    try:
-        profile = pipeline.start(config)
-        started = True
-        profile.get_device().as_playback().set_real_time(False)
-        depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
-        align = rs.align(rs.stream.color)
-
-        while True:
-            try:
-                frames = pipeline.wait_for_frames(timeout_ms=5000)
-            except RuntimeError:
-                break
-            aligned = align.process(frames)
-            color_frame = aligned.get_color_frame()
-            depth_frame = aligned.get_depth_frame()
-            if not color_frame or not depth_frame:
-                continue
-
-            timestamp_ms = float(frames.get_timestamp())
-            if (
-                last_saved_ms is not None
-                and timestamp_ms - last_saved_ms < frame_interval * 1000.0
-            ):
-                continue
-
-            color = np.asanyarray(color_frame.get_data())
-            depth_raw = np.asanyarray(depth_frame.get_data())
-            if color.shape[:2] != (720, 1280) or depth_raw.shape != (720, 1280):
-                raise ValueError(
-                    "RGB-D video must provide aligned 1280 x 720 D455 frames; "
-                    f"received RGB {color.shape[:2]} and depth {depth_raw.shape}."
-                )
-            color_format = color_frame.profile.format()
-            if color_format == rs.format.rgb8:
-                color = cv2.cvtColor(color, cv2.COLOR_RGB2BGR)
-            elif color_format != rs.format.bgr8:
-                raise ValueError(f"Unsupported RealSense color format: {color_format}")
-
-            frame_count += 1
-            stem = f"{bag_path.stem}_frame_{frame_count:06d}"
-            _write_jpeg(destination / f"{stem}.jpg", color)
-            depth_mm = np.rint(
-                depth_raw.astype(np.float64) * depth_scale * 1000.0
-            ).astype(np.uint32)
-            depth_mm.tofile(destination / f"{stem}.bin")
-            last_saved_ms = timestamp_ms
-    finally:
-        if started:
-            pipeline.stop()
-
-    if frame_count == 0:
-        raise ValueError(f"No synchronized RGB-D frames were extracted from: {bag_path}")
-    return destination
 
 
 def prepare_input(args: argparse.Namespace, temporary_root: Path) -> Path:
@@ -198,16 +140,11 @@ def prepare_input(args: argparse.Namespace, temporary_root: Path) -> Path:
             for image_path in sorted(images):
                 _stage_single_pair(image_path, staging_dir)
             return staging_dir
-        bags = sorted(source.glob("*.bag"))
-        if len(bags) == 1:
-            return _extract_realsense_bag(
-                bags[0], staging_dir, args.frame_interval
-            )
         raise FileNotFoundError(
-            f"No RGB/.bin pairs found in {source}; a video directory must contain exactly one .bag file."
+            f"No RGB/.bin pairs found in {source}; videos must use the staged video reader."
         )
     if source.suffix.lower() == ".bag":
-        return _extract_realsense_bag(source, staging_dir, args.frame_interval)
+        raise ValueError("Video input must use the staged video analysis workflow")
     return _stage_single_pair(source, staging_dir)
 
 
@@ -247,38 +184,25 @@ def configure(
     )
 
 
-def run_stage(name: str) -> None:
-    captured = io.StringIO()
-    try:
-        with redirect_stdout(captured), redirect_stderr(captured):
-            if name == "segmentation":
-                status = segmentation.main()
-            elif name == "traits":
-                status = traits.main()
-            else:
-                biomass.main()
-                status = 0
-    except Exception:
-        diagnostics = captured.getvalue().strip()
-        if diagnostics:
-            print(diagnostics, file=sys.stderr)
-        raise
-    if status not in (None, 0):
-        raise RuntimeError(f"Stage failed: {name} (exit status {status})")
-
-
 def main() -> int:
     args = parse_args()
+    from core import CAMERAS, RunConfig
+    from engine import run
+    config = RunConfig(
+        pipeline_dir=str(ROOT),
+        input_source=str(args.input_source.expanduser().resolve()),
+        output_dir=str(args.output_dir.expanduser().resolve()),
+        segmentation_weight=str(args.segmentation_weight.expanduser().resolve()),
+        biomass_weight=str(args.biomass_model.expanduser().resolve()),
+        segmentation_device=args.device,
+        score_threshold=args.threshold,
+        frame_interval=args.frame_interval,
+        intrinsics=CAMERAS[args.camera],
+        stream_preview=False,
+    )
     with tempfile.TemporaryDirectory(prefix="stellera_biomass_") as temp_dir:
-        temporary_root = Path(temp_dir)
-        input_dir = prepare_input(args, temporary_root)
-        configure(args, temporary_root, input_dir)
-        images = segmentation.validate_inputs()
-        for index, image_path in enumerate(images, start=1):
-            print(f"[{index:03d}/{len(images):03d}] Processing image: {image_path.name}")
-        for name in STAGES:
-            run_stage(name)
-    print(f"Results saved to: {biomass.OUTPUT_DIR}")
+        run(config, Path(temp_dir))
+    print(f"CSMA results saved to: {config.output_dir}")
     return 0
 
 
