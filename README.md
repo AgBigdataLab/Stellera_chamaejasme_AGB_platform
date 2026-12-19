@@ -21,7 +21,7 @@ The main files and directories are as follows:
 
 ```text
 stellera_segnet_bcdca.pth       - StelleraSegNet instance-segmentation checkpoint.
-tabpfn_biomass_model.joblib     - TabPFN model for seven-trait AGB prediction.
+CSMA_biomass_model.joblib     - CSMA model for AGB prediction.
 ```
 
 4. `predict_stellera_biomass.py` - End-to-end inference script.
